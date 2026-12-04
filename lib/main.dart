@@ -858,15 +858,15 @@ class _AACHomeScreenState extends State<AACHomeScreen> {
       final espeakVoice = _voiceGender == 'male' ? '$langPrefix+m3' : '$langPrefix+f3';
       final espeakSpeed = (160 * (_speechRate / 0.48)).round().clamp(100, 260).toString();
       try {
-        final res = await Process.run('spd-say', ['-C', '-l', langPrefix, '-t', spdVoice, clean]);
+        final res = await Process.run('spd-say', ['-C', '-l', langPrefix, '-t', spdVoice, '--', clean]);
         if (res.exitCode == 0) return;
       } catch (_) {}
       try {
-        final res = await Process.run('espeak-ng', ['-v', espeakVoice, '-s', espeakSpeed, clean]);
+        final res = await Process.run('espeak-ng', ['-v', espeakVoice, '-s', espeakSpeed, '--', clean]);
         if (res.exitCode == 0) return;
       } catch (_) {}
       try {
-        await Process.run('espeak', ['-v', espeakVoice, '-s', espeakSpeed, clean]);
+        await Process.run('espeak', ['-v', espeakVoice, '-s', espeakSpeed, '--', clean]);
       } catch (e) {
         debugPrint("Linux TTS error: $e");
       }
@@ -881,13 +881,15 @@ class _AACHomeScreenState extends State<AACHomeScreen> {
       debugPrint("TTS speak error: $e");
       if (!kIsWeb && Platform.isWindows) {
         try {
-          final safe = clean.replaceAll("'", "''");
           final genderCap = _voiceGender == 'male' ? 'Male' : 'Female';
-          await Process.run('powershell', [
+          final proc = await Process.start('powershell', [
             '-NoProfile',
             '-Command',
-            "Add-Type -AssemblyName System.Speech; \$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; \$s.SelectVoiceByHints([System.Speech.Synthesis.VoiceGender]::$genderCap); \$s.Speak('$safe');"
+            "Add-Type -AssemblyName System.Speech; \$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; \$s.SelectVoiceByHints([System.Speech.Synthesis.VoiceGender]::$genderCap); \$t = [Console]::In.ReadToEnd(); if (\$t) { \$s.Speak(\$t); }"
           ]);
+          proc.stdin.write(clean);
+          await proc.stdin.close();
+          await proc.exitCode;
         } catch (_) {}
       }
     }
