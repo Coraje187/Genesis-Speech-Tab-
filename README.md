@@ -96,7 +96,7 @@ Then visit **`http://localhost:8090`** in Chrome, Edge, or Safari.
 ---
 
 ## 📜 License & Acknowledgements
-* **Software License:** MIT License — 100% Free and Open Source for all families, therapists, and schools.
+* **Software License:** Apache-2.0 License — 100% Free and Open Source for all families, therapists, and schools.
 * **Pictograms & Symbols:** Built-in and online searchable symbols powered by [ARASAAC](https://arasaac.org/) (Creative Commons BY-NC-SA) and custom vector badges.
 
 ## License & Trademarks
