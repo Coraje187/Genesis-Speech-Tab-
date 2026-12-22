@@ -840,7 +840,7 @@ class _AACHomeScreenState extends State<AACHomeScreen> {
         : _selectedLanguage.startsWith('fr')
             ? 'Ding! Excusez-moi!'
             : 'Ding! Excuse me!';
-    await _speakText(phrase);
+    _speakText(phrase);
   }
 
   // ==========================================
