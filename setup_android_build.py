@@ -19,6 +19,10 @@ if os.path.exists(manifest_path):
         <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />
         </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="https" />
+        </intent>
         <package android:name="com.ivona.tts.oem" />
         <package android:name="com.google.android.tts" />
     </queries>

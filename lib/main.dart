@@ -2,9 +2,19 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_tts/flutter_tts.dart';
+import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+/// Set via `--dart-define=PLAY_STORE_BUILD=true` for Google Play builds to hide
+/// the direct GitHub APK self-updater in compliance with Play Store policies.
+const bool kPlayStoreBuild = bool.fromEnvironment('PLAY_STORE_BUILD', defaultValue: false);
+const String kGitHubLatestReleaseUrl =
+    'https://api.github.com/repos/Coraje187/Genesis-Speech-Tab-/releases/latest';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -417,6 +427,9 @@ class _AACHomeScreenState extends State<AACHomeScreen> {
   bool _useQwerty = false;
   bool _phonicsMode = false;
   bool _isEditMode = false;
+  bool _motorPlanningLock = false;
+  bool _checkingUpdate = false;
+  Set<String> _deletedIds = {};
 
   // Voice & Language Settings
   String _selectedLanguage = 'en-US';
@@ -652,11 +665,12 @@ class _AACHomeScreenState extends State<AACHomeScreen> {
     try {
       final prefs = await SharedPreferences.getInstance();
 
-      // Load voice settings
+      // Load voice & motor-planning settings
       _selectedLanguage = prefs.getString('selected_language') ?? 'en-US';
       _voiceGender = prefs.getString('voice_gender') ?? 'female';
       _speechRate = prefs.getDouble('speech_rate') ?? 0.48;
       _pitch = prefs.getDouble('pitch') ?? 1.25;
+      _motorPlanningLock = prefs.getBool('motor_planning_lock') ?? false;
 
       // Load custom categories
       final customCatsJson = prefs.getString('custom_categories_v2');
@@ -668,13 +682,14 @@ class _AACHomeScreenState extends State<AACHomeScreen> {
                   'label': e['label']?.toString() ?? '⭐ Custom',
                 })
             .toList();
+      } else {
+        _customCategories = [];
       }
 
-      // Start with default vocabulary, apply edits, deletions, and custom additions
+      // Start with default vocabulary, apply edits, hidden/deleted tracking, and custom additions
       List<SymbolItem> base = _buildDefaultVocabulary();
 
-      final deletedIds = prefs.getStringList('deleted_ids_v2') ?? [];
-      base.removeWhere((item) => deletedIds.contains(item.id));
+      final deletedIds = (prefs.getStringList('deleted_ids_v2') ?? []).toSet();
 
       final editedJson = prefs.getString('edited_items_v2');
       if (editedJson != null) {
@@ -697,6 +712,7 @@ class _AACHomeScreenState extends State<AACHomeScreen> {
 
       if (mounted) {
         setState(() {
+          _deletedIds = deletedIds;
           _vocabulary = base;
         });
       }
@@ -737,6 +753,19 @@ class _AACHomeScreenState extends State<AACHomeScreen> {
   Future<void> _deleteItemPersistently(SymbolItem item) async {
     try {
       final prefs = await SharedPreferences.getInstance();
+      if (_motorPlanningLock) {
+        // Keep the item in its slot as an empty placeholder to preserve muscle memory
+        final deletedIds = prefs.getStringList('deleted_ids_v2') ?? [];
+        if (!deletedIds.contains(item.id)) {
+          deletedIds.add(item.id);
+          await prefs.setStringList('deleted_ids_v2', deletedIds);
+        }
+        if (mounted) {
+          setState(() => _deletedIds.add(item.id));
+        }
+        return;
+      }
+
       if (item.id.startsWith('custom_')) {
         final customItemsJson = prefs.getString('custom_items_v2');
         if (customItemsJson != null) {
@@ -744,16 +773,47 @@ class _AACHomeScreenState extends State<AACHomeScreen> {
           list.removeWhere((e) => e['id'] == item.id);
           await prefs.setString('custom_items_v2', jsonEncode(list));
         }
+        if (mounted) {
+          setState(() {
+            _vocabulary.removeWhere((v) => v.id == item.id);
+            _deletedIds.remove(item.id);
+          });
+        }
       } else {
         final deletedIds = prefs.getStringList('deleted_ids_v2') ?? [];
         if (!deletedIds.contains(item.id)) {
           deletedIds.add(item.id);
           await prefs.setStringList('deleted_ids_v2', deletedIds);
         }
+        if (mounted) {
+          setState(() => _deletedIds.add(item.id));
+        }
       }
     } catch (e) {
       debugPrint("Error deleting item: $e");
     }
+  }
+
+  Future<void> _restoreItemPersistently(SymbolItem item) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final deletedIds = prefs.getStringList('deleted_ids_v2') ?? [];
+      deletedIds.remove(item.id);
+      await prefs.setStringList('deleted_ids_v2', deletedIds);
+      if (mounted) {
+        setState(() => _deletedIds.remove(item.id));
+      }
+    } catch (e) {
+      debugPrint("Error restoring item: $e");
+    }
+  }
+
+  Future<void> _setMotorPlanningLock(bool value) async {
+    setState(() => _motorPlanningLock = value);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('motor_planning_lock', value);
+    } catch (_) {}
   }
 
   Future<void> _saveVoicePreferences() async {
@@ -764,6 +824,346 @@ class _AACHomeScreenState extends State<AACHomeScreen> {
       await prefs.setDouble('speech_rate', _speechRate);
       await prefs.setDouble('pitch', _pitch);
     } catch (_) {}
+  }
+
+  // ==========================================
+  // ONE-TAP "GET ATTENTION" CHIME
+  // ==========================================
+  Future<void> _playAttentionChime() async {
+    try {
+      await HapticFeedback.heavyImpact();
+      await SystemSound.play(SystemSoundType.alert);
+    } catch (_) {}
+
+    final String phrase = _selectedLanguage.startsWith('es')
+        ? '¡Ding! ¡Disculpe!'
+        : _selectedLanguage.startsWith('fr')
+            ? 'Ding! Excusez-moi!'
+            : 'Ding! Excuse me!';
+    await _speakText(phrase);
+  }
+
+  // ==========================================
+  // ONE-TAP JSON BACKUP & RESTORE
+  // ==========================================
+  Future<String> _buildBackupJson() async {
+    final prefs = await SharedPreferences.getInstance();
+    final Map<String, dynamic> payload = {
+      'format': 'genesis_speech_tab_backup_v1',
+      'exported_at': DateTime.now().toUtc().toIso8601String(),
+      'selected_language': prefs.getString('selected_language') ?? _selectedLanguage,
+      'voice_gender': prefs.getString('voice_gender') ?? _voiceGender,
+      'speech_rate': prefs.getDouble('speech_rate') ?? _speechRate,
+      'pitch': prefs.getDouble('pitch') ?? _pitch,
+      'motor_planning_lock': prefs.getBool('motor_planning_lock') ?? _motorPlanningLock,
+      'is_dark_mode': prefs.getBool('is_dark_mode') ?? widget.isDarkMode,
+      'custom_categories_v2': prefs.getString('custom_categories_v2') != null
+          ? jsonDecode(prefs.getString('custom_categories_v2')!)
+          : [],
+      'custom_items_v2': prefs.getString('custom_items_v2') != null
+          ? jsonDecode(prefs.getString('custom_items_v2')!)
+          : [],
+      'edited_items_v2': prefs.getString('edited_items_v2') != null
+          ? jsonDecode(prefs.getString('edited_items_v2')!)
+          : {},
+      'deleted_ids_v2': prefs.getStringList('deleted_ids_v2') ?? [],
+    };
+    return const JsonEncoder.withIndent('  ').convert(payload);
+  }
+
+  Future<String?> _importBackupJson(String rawJson) async {
+    try {
+      final dynamic decoded = jsonDecode(rawJson.trim());
+      if (decoded is! Map<String, dynamic>) {
+        return 'Backup must be a valid JSON object.';
+      }
+      if (decoded['format'] != 'genesis_speech_tab_backup_v1') {
+        return 'Unrecognized backup format (expected genesis_speech_tab_backup_v1).';
+      }
+
+      final prefs = await SharedPreferences.getInstance();
+      if (decoded['selected_language'] is String) {
+        await prefs.setString('selected_language', decoded['selected_language']);
+      }
+      if (decoded['voice_gender'] is String) {
+        await prefs.setString('voice_gender', decoded['voice_gender']);
+      }
+      if (decoded['speech_rate'] is num) {
+        await prefs.setDouble('speech_rate', (decoded['speech_rate'] as num).toDouble().clamp(0.25, 0.85));
+      }
+      if (decoded['pitch'] is num) {
+        await prefs.setDouble('pitch', (decoded['pitch'] as num).toDouble().clamp(0.6, 1.8));
+      }
+      if (decoded['motor_planning_lock'] is bool) {
+        await prefs.setBool('motor_planning_lock', decoded['motor_planning_lock']);
+      }
+      if (decoded['custom_categories_v2'] is List) {
+        await prefs.setString('custom_categories_v2', jsonEncode(decoded['custom_categories_v2']));
+      }
+      if (decoded['custom_items_v2'] is List) {
+        await prefs.setString('custom_items_v2', jsonEncode(decoded['custom_items_v2']));
+      }
+      if (decoded['edited_items_v2'] is Map) {
+        await prefs.setString('edited_items_v2', jsonEncode(decoded['edited_items_v2']));
+      }
+      if (decoded['deleted_ids_v2'] is List) {
+        final ids = (decoded['deleted_ids_v2'] as List).map((e) => e.toString()).toList();
+        await prefs.setStringList('deleted_ids_v2', ids);
+      }
+
+      await _loadSavedData();
+      await _applyVoiceSettings();
+      return null;
+    } catch (e) {
+      return 'Invalid JSON backup: $e';
+    }
+  }
+
+  void _showBackupRestoreDialog() {
+    final importCtrl = TextEditingController();
+    showDialog(
+      context: context,
+      builder: (ctx) {
+        return AlertDialog(
+          title: const Row(
+            children: [
+              Icon(Icons.backup_rounded, color: Color(0xFF4F46E5)),
+              SizedBox(width: 8),
+              Text('Backup & Restore (JSON)', style: TextStyle(fontWeight: FontWeight.w900)),
+            ],
+          ),
+          content: SizedBox(
+            width: 480,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Protect your custom tabs, words, edits, and voice settings if your tablet breaks or gets upgraded.',
+                    style: TextStyle(fontSize: 13),
+                  ),
+                  const SizedBox(height: 14),
+                  SizedBox(
+                    width: double.infinity,
+                    child: ElevatedButton.icon(
+                      onPressed: () async {
+                        final jsonStr = await _buildBackupJson();
+                        await Clipboard.setData(ClipboardData(text: jsonStr));
+                        importCtrl.text = jsonStr;
+                        if (mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text('Backup JSON copied to clipboard! Save it in Notes, Email, or Drive.'),
+                              backgroundColor: Color(0xFF16A34A),
+                            ),
+                          );
+                        }
+                      },
+                      icon: const Icon(Icons.copy_all_rounded),
+                      label: const Text('One-Tap Export (Copy Backup JSON)'),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF4F46E5),
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  const Text('Restore from Backup JSON:', style: TextStyle(fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 6),
+                  TextField(
+                    controller: importCtrl,
+                    maxLines: 6,
+                    style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+                    decoration: const InputDecoration(
+                      hintText: 'Paste exported JSON here, or tap "Paste & Restore" below...',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      onPressed: () async {
+                        String raw = importCtrl.text.trim();
+                        if (raw.isEmpty) {
+                          final clip = await Clipboard.getData(Clipboard.kTextPlain);
+                          raw = (clip?.text ?? '').trim();
+                          importCtrl.text = raw;
+                        }
+                        if (raw.isEmpty) return;
+                        final err = await _importBackupJson(raw);
+                        if (!mounted) return;
+                        if (err != null) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text(err), backgroundColor: Colors.redAccent),
+                          );
+                        } else {
+                          if (ctx.mounted) Navigator.pop(ctx);
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text('Backup restored successfully!'),
+                              backgroundColor: Color(0xFF16A34A),
+                            ),
+                          );
+                        }
+                      },
+                      icon: const Icon(Icons.restore_rounded),
+                      label: const Text('One-Tap Paste & Restore Backup'),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Close', style: TextStyle(fontWeight: FontWeight.bold)),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  // ==========================================
+  // GITHUB RELEASE UPDATE CHECKER
+  // ==========================================
+  bool _isRemoteVersionNewer(String remoteTag, String localVersion) {
+    List<int> parseParts(String raw) {
+      final cleaned = raw.trim().replaceFirst(RegExp(r'^[vV]'), '').split('+').first.split('-').first;
+      return cleaned.split('.').map((p) => int.tryParse(p) ?? 0).toList();
+    }
+
+    final remote = parseParts(remoteTag);
+    final local = parseParts(localVersion);
+    final maxLen = remote.length > local.length ? remote.length : local.length;
+    for (int i = 0; i < maxLen; i++) {
+      final r = i < remote.length ? remote[i] : 0;
+      final l = i < local.length ? local[i] : 0;
+      if (r != l) return r > l;
+    }
+    return false;
+  }
+
+  Future<void> _checkForUpdates() async {
+    if (kPlayStoreBuild || _checkingUpdate) return;
+    setState(() => _checkingUpdate = true);
+    try {
+      final pkg = await PackageInfo.fromPlatform();
+      final currentVer = pkg.version;
+
+      final resp = await http.get(
+        Uri.parse(kGitHubLatestReleaseUrl),
+        headers: {'Accept': 'application/vnd.github+json', 'User-Agent': 'GenesisSpeechTab/$currentVer'},
+      ).timeout(const Duration(seconds: 12));
+
+      if (resp.statusCode != 200) {
+        throw Exception('GitHub returned HTTP ${resp.statusCode}');
+      }
+
+      final Map<String, dynamic> release = jsonDecode(resp.body);
+      final String tagName = (release['tag_name'] ?? '').toString();
+      final String htmlUrl = (release['html_url'] ?? 'https://github.com/Coraje187/Genesis-Speech-Tab-/releases/latest').toString();
+      final String notes = (release['body'] ?? 'New improvements and bug fixes are available.').toString();
+
+      // Prefer the matching platform installer asset (e.g. .apk on Android), falling back to html_url
+      String downloadUrl = htmlUrl;
+      final dynamic assets = release['assets'];
+      if (assets is List && assets.isNotEmpty) {
+        for (final asset in assets) {
+          if (asset is! Map) continue;
+          final name = (asset['name'] ?? '').toString().toLowerCase();
+          final url = (asset['browser_download_url'] ?? '').toString();
+          if (url.isEmpty) continue;
+          if (!kIsWeb && Platform.isAndroid && name.endsWith('.apk')) {
+            downloadUrl = url;
+            break;
+          } else if (!kIsWeb && Platform.isWindows && name.endsWith('.zip')) {
+            downloadUrl = url;
+            break;
+          } else if (!kIsWeb && Platform.isLinux && name.endsWith('.tar.gz')) {
+            downloadUrl = url;
+            break;
+          }
+        }
+      }
+
+      if (!mounted) return;
+      if (_isRemoteVersionNewer(tagName, currentVer)) {
+        showDialog(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: Row(
+              children: [
+                const Icon(Icons.system_update_rounded, color: Color(0xFF16A34A)),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Update Available ($tagName)',
+                    style: const TextStyle(fontWeight: FontWeight.w900),
+                  ),
+                ),
+              ],
+            ),
+            content: SizedBox(
+              width: 440,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Current version: v$currentVer  →  Latest: $tagName',
+                        style: const TextStyle(fontWeight: FontWeight.bold)),
+                    const SizedBox(height: 12),
+                    Text(notes, style: const TextStyle(fontSize: 13)),
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Later'),
+              ),
+              ElevatedButton.icon(
+                onPressed: () async {
+                  Navigator.pop(ctx);
+                  final uri = Uri.parse(downloadUrl);
+                  await launchUrl(uri, mode: LaunchMode.externalApplication);
+                },
+                icon: const Icon(Icons.download_rounded),
+                label: const Text('Download Update'),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF16A34A),
+                  foregroundColor: Colors.white,
+                ),
+              ),
+            ],
+          ),
+        );
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('You are up to date! (v$currentVer)'),
+            backgroundColor: const Color(0xFF16A34A),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Could not check for updates: $e'),
+            backgroundColor: Colors.orange.shade800,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _checkingUpdate = false);
+    }
   }
 
   // ==========================================
@@ -1729,14 +2129,14 @@ class _AACHomeScreenState extends State<AACHomeScreen> {
                 if (isEditing)
                   TextButton.icon(
                     onPressed: () async {
-                      setState(() {
-                        _vocabulary.remove(existingItem);
-                      });
                       await _deleteItemPersistently(existingItem);
                       if (ctx.mounted) Navigator.pop(ctx);
                     },
                     icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
-                    label: const Text('Delete Button', style: TextStyle(color: Colors.redAccent)),
+                    label: Text(
+                      _motorPlanningLock ? 'Hide Button (Keep Slot)' : 'Delete Button',
+                      style: const TextStyle(color: Colors.redAccent),
+                    ),
                   ),
                 TextButton(
                   onPressed: () => Navigator.pop(ctx),
@@ -1907,6 +2307,48 @@ class _AACHomeScreenState extends State<AACHomeScreen> {
                         setState(() {});
                         _applyVoiceSettings();
                       },
+                    ),
+                    const Divider(height: 24),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      secondary: const Icon(Icons.lock_outline_rounded, color: Color(0xFF4F46E5)),
+                      title: const Text('Motor-Planning Lock', style: TextStyle(fontWeight: FontWeight.bold)),
+                      subtitle: const Text(
+                        'Hiding/deleting a button leaves an empty space so other words never shift.',
+                        style: TextStyle(fontSize: 12),
+                      ),
+                      value: _motorPlanningLock,
+                      activeColor: const Color(0xFF4F46E5),
+                      onChanged: (val) {
+                        setDialogState(() => _motorPlanningLock = val);
+                        _setMotorPlanningLock(val);
+                      },
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        OutlinedButton.icon(
+                          onPressed: () {
+                            Navigator.pop(ctx);
+                            _showBackupRestoreDialog();
+                          },
+                          icon: const Icon(Icons.backup_rounded, size: 18),
+                          label: const Text('Backup / Restore JSON'),
+                        ),
+                        if (!kPlayStoreBuild)
+                          OutlinedButton.icon(
+                            onPressed: _checkingUpdate
+                                ? null
+                                : () {
+                                    Navigator.pop(ctx);
+                                    _checkForUpdates();
+                                  },
+                            icon: const Icon(Icons.system_update_rounded, size: 18),
+                            label: Text(_checkingUpdate ? 'Checking...' : 'Check for Updates'),
+                          ),
+                      ],
                     ),
                   ],
                 ),
@@ -2222,6 +2664,24 @@ class _AACHomeScreenState extends State<AACHomeScreen> {
               onPressed: _showLargeDisplayModal,
             ),
 
+          // 🔔 One-Tap "Get Attention" Chime Button
+          Tooltip(
+            message: "Get Attention Chime",
+            child: ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFFF59E0B),
+                foregroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+                minimumSize: const Size(52, 52),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                elevation: 2,
+              ),
+              onPressed: _playAttentionChime,
+              child: const Icon(Icons.notifications_active_rounded, size: 26),
+            ),
+          ),
+          const SizedBox(width: 6),
+
           // 🔊 Speak Full Sentence Button
           ElevatedButton.icon(
             icon: const Icon(Icons.volume_up_rounded, size: 26),
@@ -2349,7 +2809,11 @@ class _AACHomeScreenState extends State<AACHomeScreen> {
 
   // 4. CLINICAL-GRADE SYMBOL GRID
   Widget _buildSymbolGrid(bool isDark) {
-    final items = _vocabulary.where((item) => item.category == _selectedCategory).toList();
+    final items = _vocabulary
+        .where((item) =>
+            item.category == _selectedCategory &&
+            (_motorPlanningLock || !_deletedIds.contains(item.id)))
+        .toList();
 
     return GridView.builder(
       padding: const EdgeInsets.all(12),
@@ -2403,6 +2867,47 @@ class _AACHomeScreenState extends State<AACHomeScreen> {
         }
 
         final item = items[index];
+        // Motor-Planning Lock: keep hidden/deleted button's exact slot empty so no other words shift
+        if (_deletedIds.contains(item.id)) {
+          if (!_isEditMode) {
+            return const SizedBox.shrink();
+          }
+          return InkWell(
+            onTap: () => _restoreItemPersistently(item),
+            borderRadius: BorderRadius.circular(20),
+            child: Container(
+              decoration: BoxDecoration(
+                color: (isDark ? const Color(0xFF1E293B) : Colors.white).withOpacity(0.45),
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(
+                  color: isDark ? const Color(0xFF475569) : const Color(0xFFCBD5E1),
+                  width: 1.5,
+                ),
+              ),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(
+                    Icons.visibility_off_rounded,
+                    size: 26,
+                    color: isDark ? Colors.white38 : Colors.black38,
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    '${item.label}\n(Tap to Restore)',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: isDark ? Colors.white54 : Colors.black54,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        }
+
         final borderColor = _isEditMode ? const Color(0xFF3B82F6) : item.getBorderColor(isDark);
 
         return InkWell(

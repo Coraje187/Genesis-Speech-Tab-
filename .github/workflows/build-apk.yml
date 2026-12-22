@@ -190,15 +190,15 @@ jobs:
           fi
           ls -lh /tmp/dist/
 
-      - name: Create New GitHub Release v1.1.0 (Android, Windows & Linux)
+      - name: Create New GitHub Release v1.2.0 (Android, Windows & Linux)
         uses: softprops/action-gh-release@v2
         continue-on-error: true
         with:
-          tag_name: v1.1.0
-          name: Genesis Speech Tab v1.1.0 (Android APK, Windows PC & Linux PC)
+          tag_name: v1.2.0
+          name: Genesis Speech Tab v1.2.0 (Android APK, Windows PC & Linux PC)
           make_latest: true
           body: |
-            ## 🗣️ Genesis Speech Tab v1.1.0 — Android, Windows & Linux Release
+            ## 🗣️ Genesis Speech Tab v1.2.0 — Android, Windows & Linux Release
 
             100% Free, Clinical-Grade AAC Speech Communicator for Non-Verbal Autistic Children.
 
@@ -207,25 +207,11 @@ jobs:
             * 🪟 **Windows 10 / 11 PC & Touchscreen Laptops**: Download **`GenesisSpeechTab-Windows-x64.zip`**, extract the zip folder, and double-click **`GenesisSpeechTab.exe`**.
             * 🐧 **Linux Desktop (Ubuntu / Debian / Mint / Fedora x64)**: Download **`GenesisSpeechTab-Linux-x64.tar.gz`**, extract (`tar -xzf GenesisSpeechTab-Linux-x64.tar.gz`), and run **`./GenesisSpeechTab-Linux/GenesisSpeechTab`**.
 
-            ### ✨ What's Included
-            * 🍔 **Restaurants Board & "Show Order" Card** (McDonald's, Happy Meal, Chick-fil-A, Wendy's, Burger King, Taco Bell, Pizza Hut, Subway, Starbucks, Dunkin', Dairy Queen, IHOP, Panda Express + 16 foods/drinks)
-            * 📸 **Easy Add Word / Photo & Symbol Studio** (Camera, Gallery, 35,000+ Live Online ARASAAC Symbol Search, and 111 Built-in Offline Symbols)
-            * 🎧 **Sensory & Feelings Board + 1-Tap 🆘 Emergency Sensory Overload Card** (*"Dishes Hurt Ears"*, *"Too Loud"*, *"Headphones Please"*, *"Quiet Space"*)
-            * 🐾 **22 Animals**, 🍓 **Strawberry Shortcake Cartoons**, 📚 **Learning**, 🤟 **ASL Signs**, and ⚡ **Slang**
-            * 🌎 **Multi-Language (`EN` / `ES` / `FR`) + Female & Male Voices**
-          files: |
-            /tmp/dist/GenesisSpeechTab.apk
-            /tmp/dist/GenesisSpeechTab-Windows-x64.zip
-            /tmp/dist/GenesisSpeechTab-Linux-x64.tar.gz
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Update v1.0.0 Release with All 3 Platforms
-        uses: softprops/action-gh-release@v2
-        continue-on-error: true
-        with:
-          tag_name: v1.0.0
-          name: Genesis Speech Tab v1.0.0 (Android, Windows & Linux)
+            ### ✨ What's New in v1.2.0
+            * 💾 **One-Tap JSON Export / Import**: Back up and restore all custom tabs, words, edits, and voice settings in one tap so setup is never lost if a tablet breaks or gets upgraded.
+            * 🔒 **Motor-Planning Lock**: Toggle in Settings so hiding/deleting a button leaves an empty space instead of shifting every other button over and breaking muscle memory (hidden slots can be restored in Edit Mode).
+            * 🔔 **One-Tap "Get Attention" Chime**: Bright amber bell button right next to Speak to get a room's attention before a sentence plays.
+            * 🔄 **In-App GitHub Update Checker**: Check for new releases right from Settings (with `PLAY_STORE_BUILD=true` flag support to hide APK self-updating in Play Store builds).
           files: |
             /tmp/dist/GenesisSpeechTab.apk
             /tmp/dist/GenesisSpeechTab-Windows-x64.zip
@@ -242,5 +228,5 @@ jobs:
           git rm -rf .
           cp /tmp/dist/* . || true
           git add -f .
-          git commit -m "Publish multi-platform release v1.1.0 (Android, Windows, Linux)" || true
+          git commit -m "Publish multi-platform release v1.2.0 (Android, Windows, Linux)" || true
           git push -f origin apk-release
